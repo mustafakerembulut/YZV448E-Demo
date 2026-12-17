@@ -1,0 +1,445 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pump line 1: live over MQTT</title>
+<link rel="icon" href="data:,">
+<script src="vendor/mqtt.min.js"></script>
+<style>
+  @font-face { font-family: "Plex"; font-weight: 400; src: url(vendor/ibm-plex-sans-latin-400-normal.woff2) format("woff2"); }
+  @font-face { font-family: "Plex"; font-weight: 500; src: url(vendor/ibm-plex-sans-latin-500-normal.woff2) format("woff2"); }
+  @font-face { font-family: "Plex"; font-weight: 600; src: url(vendor/ibm-plex-sans-latin-600-normal.woff2) format("woff2"); }
+  @font-face { font-family: "Plex Mono"; font-weight: 400; src: url(vendor/ibm-plex-mono-latin-400-normal.woff2) format("woff2"); }
+
+  :root {
+    --page: #e9eff0;  --card: #ffffff;  --ink: #10262c;  --ink-2: #4d636a;
+    --line: #d3dee1;  --track: #edf2f3; --band: #bfe0d8;
+    --pipe: #b4c4c9;  --bore: #dde7ea;
+    --reading: #0c9a7b;  --prediction: #1f74d6;  --command: #10262c;  --model: #e8590c;
+    --alarm: #c92a2f;  --alarm-wash: #fdeeee;  --ok: #0a7a5f;
+    /* Everything is sized in rem, so the page fills a laptop and a projector alike. */
+    font-size: clamp(12px, min(1.03vw, 2.12vh), 24px);
+  }
+  * { box-sizing: border-box; margin: 0; }
+  body { font: 400 1rem/1.35 "Plex", system-ui, sans-serif; color: var(--ink); background: var(--page);
+         height: 100vh; min-height: 45rem; display: grid; grid-template-rows: auto 1fr; gap: .8rem; padding: .9rem 1.3rem 1.1rem; }
+  button { font: 500 .93rem/1 "Plex", system-ui, sans-serif; color: var(--ink); background: var(--card);
+           border: 1px solid #b4c4c9; border-radius: .4rem; padding: .5rem .75rem; cursor: pointer; }
+  button:hover { background: var(--track); }
+  button:focus-visible { outline: 3px solid var(--prediction); outline-offset: 2px; }
+  button[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: #fff; }
+  button:disabled { opacity: .4; cursor: default; }
+  code, .mono { font-family: "Plex Mono", ui-monospace, Consolas, monospace; }
+
+  header { display: flex; align-items: center; gap: 1.8rem; }
+  h1 { font-size: 1.6rem; font-weight: 600; letter-spacing: -.01em; }
+  h2 { font-size: 1.15rem; font-weight: 600; }
+  .legend { display: flex; gap: 1.2rem; color: var(--ink-2); align-items: center; }
+  .legend i { display: inline-block; width: .8rem; height: .8rem; border-radius: 50%; margin-right: .4rem; vertical-align: -.06rem; }
+  .legend i.capsule { width: 1.4rem; border-radius: .4rem; }
+  #link { margin-left: auto; color: var(--ink-2); }
+  #link.down { color: var(--alarm); font-weight: 600; }
+
+  main { position: relative; display: grid; gap: 0; min-height: 0;
+         grid-template-columns: minmax(0, 1.12fr) 12.5rem minmax(0, 1fr); }
+  .column { display: grid; gap: .8rem; min-height: 0; z-index: 1; }
+  #pumps { grid-template-rows: repeat(3, 1fr); }
+  #right { grid-template-rows: auto 1fr; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: .6rem; padding: .85rem 1.1rem; min-height: 0; }
+
+  .pump { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: .5rem; }
+  .pump .top { display: flex; align-items: baseline; gap: .9rem; }
+  .state { color: var(--ok); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .state::before { content: "\2713\00a0"; }
+  .pump.anomaly { background: var(--alarm-wash); border-color: var(--alarm); box-shadow: inset .35rem 0 0 var(--alarm); }
+  .anomaly .state { color: var(--alarm); }
+  .anomaly .state::before { content: "\26a0\fe0e\00a0"; }
+  .offline .state { color: var(--ink-2); }
+  .offline .state::before { content: "\2715\00a0"; }
+  .offline .mid { opacity: .28; }
+  .mid { display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr); gap: 1.5rem; align-items: center; min-height: 0; }
+  .gauges { display: grid; grid-template-columns: auto minmax(0, 1fr) 5.4rem; gap: .55rem .8rem; align-items: center; }
+  .gauges span { color: var(--ink-2); }
+  .gauges b { font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .track { position: relative; height: 1.15rem; background: var(--track); border-radius: .25rem; }
+  .band { position: absolute; top: 0; bottom: 0; background: var(--band); border-radius: .25rem; transition: left .45s, width .45s, opacity .3s; }
+  .needle { position: absolute; top: -.18rem; bottom: -.18rem; width: .34rem; margin-left: -.17rem; border-radius: .17rem;
+            background: var(--ink); transition: left .45s; }
+  .needle.out { background: var(--alarm); }
+  .score { position: relative; align-self: stretch; min-height: 4.6rem; }
+  .score small { font-size: .88rem; color: var(--ink-2); }
+  .score svg { position: absolute; inset: 1.5rem 0 0; width: 100%; height: calc(100% - 1.5rem); overflow: visible; }
+  .buttons { display: flex; gap: .5rem; }
+  .buttons .cut { margin-left: auto; }
+
+  #service { display: grid; grid-template-columns: 1fr auto; gap: .3rem 1rem; align-items: start; }
+  #version { font-size: 1.75rem; font-weight: 600; line-height: 1.15; }
+  #explain { color: var(--ink-2); grid-column: 1 / -1; min-height: 2.7em; }
+  #service.down #version { color: var(--ink-2); }
+  #service.swapped { animation: swapped 1.6s ease-out; }
+  @keyframes swapped { 0% { background: #ffd9c2; } 100% { background: var(--card); } }
+  #delay { color: var(--ink-2); }
+  #delay b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+
+  #topics { display: grid; grid-template-rows: auto 1fr; gap: .4rem; overflow: hidden; }
+  #tree { overflow: auto; font-size: .86rem; line-height: 1.5; scrollbar-width: thin; }
+  #tree .branch { color: var(--ink-2); }
+  #tree .leaf { display: grid; grid-template-columns: 6.6rem minmax(0, 1fr) auto; gap: .6rem; border-radius: .2rem; }
+  #tree .payload { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--ink); }
+  #tree .kept { font-family: "Plex", system-ui, sans-serif; color: var(--ink-2); }
+  #tree .hit { animation: hit .7s ease-out; }
+  @keyframes hit { 0% { background: #cfe1f7; } 100% { background: transparent; } }
+
+  #plumbing { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
+  #broker-name, #broker-rate, #trainer { position: absolute; transform: translateX(-50%); text-align: center; z-index: 2; }
+  #broker-name { font-size: 1.15rem; font-weight: 600; white-space: nowrap; }
+  #broker-rate { color: var(--ink-2); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  #trainer { border: 1px solid #b4c4c9; background: var(--card); border-radius: .4rem; padding: .35rem .7rem; }
+  #trainer.busy { background: var(--model); border-color: var(--model); color: #fff; }
+
+  #help { position: fixed; inset: auto 0 35% 0; margin: auto; width: 34rem; z-index: 5; text-align: center; padding: 1.6rem; box-shadow: 0 .6rem 2.5rem rgba(16, 38, 44, .25); }
+  [hidden] { display: none !important; }
+  @media (prefers-reduced-motion: reduce) { *, *::before { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Pump line 1</h1>
+  <div class="legend">
+    <span>Each dot is one MQTT message:</span>
+    <span><i style="background:var(--reading)"></i>reading</span>
+    <span><i style="background:var(--prediction)"></i>prediction</span>
+    <span><i style="background:var(--alarm)"></i>anomaly</span>
+    <span><i style="background:var(--command)"></i>command</span>
+    <span><i class="capsule" style="background:var(--model)"></i>new model</span>
+  </div>
+  <div id="link">Connecting</div>
+</header>
+
+<main>
+  <svg id="plumbing" aria-hidden="true"></svg>
+  <section id="pumps" class="column" aria-label="Pumps"></section>
+  <div id="middle">
+    <div id="broker-name">MQTT broker</div>
+    <div id="broker-rate"></div>
+    <div id="trainer" class="mono">train.py</div>
+  </div>
+  <section id="right" class="column">
+    <div id="service" class="card">
+      <div><h2>Model service</h2><div id="version">Waiting for a model</div></div>
+      <button id="restart" title="Crash the service. It restarts and gets its model back from the broker.">Crash service</button>
+      <p id="explain"></p>
+      <div id="delay"></div>
+    </div>
+    <div id="topics" class="card">
+      <h2>Topics on the broker</h2>
+      <div id="tree" class="mono"></div>
+    </div>
+  </section>
+</main>
+
+<div id="help" class="card" hidden>
+  <h2>The broker is not reachable</h2>
+  <p>Start the demo with <code>python run_demo.py</code>. This page connects by itself.</p>
+</div>
+
+<script>
+"use strict";
+const PUMPS = ["pump-01", "pump-02", "pump-03"];
+const LOADS = { "pump-01": "heavy load", "pump-02": "light load", "pump-03": "medium load" };
+const SENSORS = {
+  current_a:      { name: "Motor current", unit: "A",    min: 0,  max: 16,  digits: 1 },
+  temperature_c:  { name: "Temperature",   unit: "°C",   min: 20, max: 110, digits: 0 },
+  vibration_mm_s: { name: "Vibration",     unit: "mm/s", min: 0,  max: 6,   digits: 1 },
+};
+const BUTTONS = { overheat: "Overheat", bearing: "Wear out bearing", none: "Repair" };
+const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const $ = id => document.getElementById(id);
+const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+let model = null;                                 // the model message, exactly as published
+const pumps = {};
+
+/* ---------- pump cards ---------- */
+for (const id of PUMPS) {
+  const el = document.createElement("article");
+  el.className = "card pump offline";
+  el.innerHTML = `
+    <div class="top"><h2>${id}</h2><span style="color:var(--ink-2)">${LOADS[id]}</span><span class="state">Waiting</span></div>
+    <div class="mid">
+      <div class="gauges">${Object.entries(SENSORS).map(([key, s]) => `
+        <span>${s.name}</span>
+        <div class="track" data-sensor="${key}"><div class="band"></div><div class="needle" hidden></div></div>
+        <b></b>`).join("")}</div>
+      <div class="score"><small>Anomaly score, last 30 s</small><svg preserveAspectRatio="none"></svg></div>
+    </div>
+    <div class="buttons">${Object.entries(BUTTONS).map(([cmd, label]) =>
+      `<button data-cmd="${cmd}" ${cmd === "none" ? "" : 'aria-pressed="false"'}>${label}</button>`).join("")}
+      <button class="cut" data-cmd="power_off">Cut power</button></div>`;
+  el.addEventListener("click", event => {
+    const cmd = event.target.dataset.cmd;
+    if (cmd) client.publish(`factory/line1/${id}/cmd`, cmd, { qos: 1 });
+  });
+  $("pumps").append(el);
+  pumps[id] = { el, online: false, alert: null, scores: [], reading: null, last: 0 };
+}
+
+/** The range the current model accepts for one sensor, or null if the sensor is only an input. */
+function accepted(sensor, reading) {
+  if (!model) return null;
+  if (model.kind === "limits") return model.limits[sensor];
+  const part = model.predicts[sensor];
+  if (!part) return null;
+  const expected = part.slope * reading[model.from] + part.intercept;
+  return [expected - part.margin, expected + part.margin];
+}
+
+function drawGauges(pump) {
+  const tracks = pump.el.querySelectorAll(".track");
+  for (const track of tracks) {
+    const key = track.dataset.sensor, s = SENSORS[key], value = pump.reading[key];
+    const at = v => 100 * Math.min(1, Math.max(0, (v - s.min) / (s.max - s.min)));
+    const range = accepted(key, pump.reading), band = track.firstChild, needle = track.lastChild;
+    band.style.opacity = range ? 1 : 0;
+    if (range) { band.style.left = at(range[0]) + "%"; band.style.width = at(range[1]) - at(range[0]) + "%"; }
+    needle.hidden = false;
+    needle.style.left = at(value) + "%";
+    needle.classList.toggle("out", !!range && (value < range[0] || value > range[1]));
+    track.nextElementSibling.textContent = `${value.toFixed(s.digits)} ${s.unit}`;
+  }
+}
+
+function drawScore(pump) {
+  const svg = pump.el.querySelector(".score svg"), { width: w, height: h } = svg.getBoundingClientRect();
+  if (!w) return;
+  const TOP = 3, KEEP = 60, rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+  const x = i => w - (pump.scores.length - 1 - i) * (w - rem * .4) / (KEEP - 1) - rem * .35;
+  const y = v => h - 1 - Math.min(v, TOP) / TOP * (h - rem * .5);
+  const line = pump.scores.map((v, i) => `${i ? "L" : "M"}${x(i).toFixed(1)} ${y(v).toFixed(1)}`).join("");
+  const last = pump.scores.length - 1, high = pump.scores[last] > 1;
+  svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+  svg.innerHTML = `
+    <line x1="0" x2="${w}" y1="${h - 1}" y2="${h - 1}" stroke="${css("--line")}"/>
+    <path d="${line}" fill="none" stroke="${css("--prediction")}" stroke-width="${rem * .16}" stroke-linejoin="round"/>
+    <line x1="0" x2="${w}" y1="${y(1)}" y2="${y(1)}" stroke="${css("--ink-2")}" stroke-width="1.5" stroke-dasharray="6 4"/>
+    <text x="0" y="${y(1) - rem * .3}" font-size="${rem * .84}" fill="${css("--ink-2")}" stroke="${css("--card")}" stroke-width="${rem * .25}" paint-order="stroke">alarm at 1.0</text>
+    ${last >= 0 ? `<circle cx="${x(last)}" cy="${y(pump.scores[last])}" r="${rem * .34}" fill="${css(high ? "--alarm" : "--prediction")}" stroke="#fff" stroke-width="2"/>` : ""}`;
+}
+
+function drawState(id) {
+  const pump = pumps[id], anomaly = pump.online && pump.alert?.state === "anomaly";
+  pump.el.classList.toggle("offline", !pump.online);
+  pump.el.classList.toggle("anomaly", anomaly);
+  pump.el.querySelector(".state").textContent = !pump.online ? "Offline, reported by the broker"
+    : anomaly ? `Anomaly: ${pump.alert.reason.replace(" C,", " °C,")}` : "Normal";
+  pump.el.querySelectorAll("button").forEach(b => b.disabled = !pump.online);
+  if (!pump.online) pump.el.querySelectorAll("[aria-pressed]").forEach(b => b.setAttribute("aria-pressed", "false"));
+  drawPipes();
+}
+
+/* ---------- model service card ---------- */
+const delays = [];
+function drawService(status) {
+  const online = status?.state === "online";
+  $("service").classList.toggle("down", !online);
+  $("restart").disabled = !online;
+  if (!online) {
+    $("version").textContent = "Offline";
+    $("explain").textContent = "The broker announced it with the service's last will.";
+  } else {
+    const v1 = model?.kind === "limits";
+    $("version").textContent = `Runs ${status.version}, ${v1 ? "fixed limits" : "load-aware"}`;
+    $("explain").textContent = v1
+      ? "Accepts one fixed range per sensor, shown as the shaded bands."
+      : "Predicts temperature and vibration from motor current. The shaded bands follow the load.";
+  }
+}
+
+/* ---------- topic tree ---------- */
+const leaves = new Map(), ORDER = ["telemetry", "prediction", "alert", "model", "status", "cmd"];
+function showTopic(topic, payload, retained) {
+  let row = leaves.get(topic);
+  if (!row) {
+    row = document.createElement("div");
+    row.className = "leaf";
+    row.innerHTML = `<span></span><span class="payload"></span><span class="kept"></span>`;
+    row.firstChild.textContent = "\u00a0\u00a0" + topic.split("/").pop();
+    leaves.set(topic, row);
+    const branches = {};
+    for (const [name, leaf] of leaves) (branches[name.slice(0, name.lastIndexOf("/") + 1)] ??= []).push([name, leaf]);
+    $("tree").replaceChildren(...Object.keys(branches).sort().flatMap(branch => {
+      const title = document.createElement("div");
+      title.className = "branch";
+      title.textContent = branch;
+      const rank = name => ORDER.indexOf(name.split("/").pop());
+      return [title, ...branches[branch].sort((a, b) => rank(a[0]) - rank(b[0])).map(([, leaf]) => leaf)];
+    }));
+  }
+  row.children[1].textContent = payload.replace(/"ts": [\d.]+, /, "").replace(/"since": [\d.]+/, "").replace(/, }/, "}");
+  if (retained) row.lastChild.textContent = "retained";
+  row.classList.remove("hit");
+  void row.offsetWidth;                           // restart the highlight
+  row.classList.add("hit");
+}
+
+/* ---------- pipes and moving messages ---------- */
+const svg = $("plumbing"), NS = "http://www.w3.org/2000/svg";
+let routes = {}, geometry = null;
+const pipes = svg.appendChild(document.createElementNS(NS, "g"));
+const rail = svg.appendChild(document.createElementNS(NS, "g"));
+const traffic = svg.appendChild(document.createElementNS(NS, "g"));
+
+function drawPipes() {
+  const box = document.querySelector("main").getBoundingClientRect();
+  const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+  const rect = el => { const r = el.getBoundingClientRect(); return { l: r.left - box.left, r: r.right - box.left, t: r.top - box.top, b: r.bottom - box.top, m: (r.top + r.bottom) / 2 - box.top }; };
+  const middle = rect($("middle")), x = (middle.l + middle.r) / 2;
+  const service = rect($("service")), topics = rect($("topics"));
+  const top = rem * 2.1, bottom = box.height - rem * 6.1, trainerY = box.height - rem * 2.9;
+  Object.assign($("broker-name").style, { left: x - middle.l + "px", top: 0 });
+  Object.assign($("broker-rate").style, { left: x - middle.l + "px", top: box.height - rem * 1.3 + "px" });
+  Object.assign($("trainer").style, { left: x - middle.l + "px", top: trainerY - rem * .85 + "px" });
+  $("middle").style.position = "relative";
+
+  const pipe = (d, cut) => `<path d="${d}" fill="none" stroke="${css("--pipe")}" stroke-width="${rem * 1.3}" ${cut}/>` +
+                           `<path d="${d}" fill="none" stroke="${css("--bore")}" stroke-width="${rem * .95}" ${cut}/>`;
+  const flange = (fx, fy) => `<rect x="${fx - rem * .22}" y="${fy - rem * .95}" width="${rem * .44}" height="${rem * 1.9}" rx="${rem * .1}" fill="${css("--pipe")}"/>`;
+  let out = "";
+  const ports = {};
+  for (const id of PUMPS) {
+    const r = rect(pumps[id].el), gap = x - r.r;
+    ports[id] = { x: r.r, y: r.m };
+    out += pipe(`M${r.r} ${r.m}H${x}`, pumps[id].online ? "" : `stroke-dasharray="${gap * .3} ${gap * .3} ${gap}"`) + flange(r.r + rem * .2, r.m);
+  }
+  ports.service = { x: service.l, y: service.m };
+  ports.page = { x: topics.l, y: topics.m };
+  ports.trainer = { x, y: trainerY - rem * .85 };
+  ports.broker = { x, y: (top + bottom) / 2 };
+  for (const p of [ports.service, ports.page]) out += pipe(`M${x} ${p.y}H${p.x}`, "") + flange(p.x - rem * .2, p.y);
+  out += pipe(`M${x} ${ports.trainer.y}V${bottom}`, "") + flange(x, ports.trainer.y).replace(/<rect[^>]*>/, "");
+  pipes.innerHTML = out;
+  rail.innerHTML = `<rect x="${x - rem * 1.25}" y="${top}" width="${rem * 2.5}" height="${bottom - top}" rx="${rem * .5}" fill="${css("--pipe")}"/>` +
+                   `<rect x="${x - rem * .95}" y="${top + rem * .3}" width="${rem * 1.9}" height="${bottom - top - rem * .6}" rx="${rem * .35}" fill="${css("--bore")}"/>`;
+
+  // One route per sender and receiver. Every route goes through the broker.
+  const q = rem * .8;
+  const route = (a, b) => {
+    const path = document.createElementNS(NS, "path"), up = b.y < a.y ? -1 : 1, left = a.x < x ? -1 : 1, right = b.x < x ? -1 : 1;
+    if (a.x === x) path.setAttribute("d", `M${a.x} ${a.y}V${b.y - up * q}Q${x} ${b.y} ${x + right * q} ${b.y}H${b.x}`);
+    else if (Math.abs(a.y - b.y) < 2 * q) path.setAttribute("d", `M${a.x} ${a.y}H${x}L${x} ${b.y}H${b.x}`);
+    else path.setAttribute("d", `M${a.x} ${a.y}H${x + left * q}Q${x} ${a.y} ${x} ${a.y + up * q}V${b.y - up * q}Q${x} ${b.y} ${x + right * q} ${b.y}H${b.x}`);
+    return { path, length: path.getTotalLength() };
+  };
+  routes = {};
+  for (const from of Object.keys(ports)) for (const to of Object.keys(ports)) if (from !== to && to !== "broker" && to !== "trainer") routes[`${from}>${to}`] = route(ports[from], ports[to]);
+  geometry = { rem };
+}
+
+const moving = new Set();
+function send(from, to, color, label) {
+  const route = routes[`${from}>${to}`];
+  if (calm || document.hidden || !route || moving.size > 80) return;
+  const g = document.createElementNS(NS, "g"), rem = geometry.rem;
+  g.innerHTML = label
+    ? `<rect x="${-rem * 1.35}" y="${-rem * .85}" width="${rem * 2.7}" height="${rem * 1.7}" rx="${rem * .5}" fill="${color}" stroke="#fff" stroke-width="2"/><text text-anchor="middle" y="${rem * .38}" font-size="${rem * 1.1}" font-weight="600" fill="#fff">${label}</text>`
+    : `<circle r="${rem * .36}" fill="${color}"/>`;
+  traffic.append(g);
+  moving.add({ g, route, start: performance.now(), time: label ? 900 : 1000 * route.length / (rem * 30) });
+}
+(function frame(now) {
+  for (const m of moving) {
+    const part = (now - m.start) / m.time;
+    if (part >= 1) { m.g.remove(); moving.delete(m); continue; }
+    const p = m.route.path.getPointAtLength(Math.max(0, part) * m.route.length);
+    m.g.setAttribute("transform", `translate(${p.x} ${p.y})`);
+  }
+  requestAnimationFrame(frame);
+})(performance.now());
+
+/* ---------- MQTT: this page is an ordinary subscriber ---------- */
+const url = `ws://${location.hostname || "127.0.0.1"}:${new URLSearchParams(location.search).get("ws") || 9001}`;
+const client = mqtt.connect(url, { clientId: "dashboard-" + Math.random().toString(16).slice(2, 8), reconnectPeriod: 1000, connectTimeout: 4000 });
+client.on("connect", () => {
+  client.subscribe({ "factory/#": { qos: 1 }, "ml/#": { qos: 1 } });
+  $("link").textContent = "Connected";
+  $("link").className = "";
+  $("help").hidden = true;
+});
+let failures = 0;
+client.on("close", () => {
+  $("link").textContent = "Not connected";
+  $("link").className = "down";
+  if (++failures > 1) $("help").hidden = false;
+});
+client.on("error", () => {});
+
+let count = 0;
+setInterval(() => { $("broker-rate").textContent = `${count} messages/s`; count = 0; }, 1000);
+
+client.on("message", (topic, bytes, packet) => {
+  count++; failures = 0;
+  const text = bytes.toString(), levels = topic.split("/"), leaf = levels.pop();
+  let data = text;
+  try { data = JSON.parse(text); } catch { /* plain text, such as "online" */ }
+  showTopic(topic, text, packet.retain || ["status", "alert", "model"].includes(leaf));
+  const live = !packet.retain;                    // retained copies were not sent just now
+
+  if (levels[0] === "ml") {
+    if (leaf === "model" && data?.version) {
+      if (live) {
+        send("trainer", "service", css("--model"), data.version);
+        $("trainer").classList.add("busy");
+        setTimeout(() => $("trainer").classList.remove("busy"), 900);
+      }
+      setTimeout(() => {
+        model = data;
+        drawService(pumps.serviceStatus);
+        if (live) { $("service").classList.remove("swapped"); void $("service").offsetWidth; $("service").classList.add("swapped"); }
+      }, live && !calm ? 850 : 0);
+    } else if (leaf === "status") {
+      pumps.serviceStatus = data;
+      if (live) send(data.state === "online" ? "service" : "broker", "page", css("--ink-2"));
+      setTimeout(() => drawService(pumps.serviceStatus), live && !calm && data.state === "online" ? 900 : 0);
+    } else if (leaf === "cmd" && live) send("page", "service", css("--command"));
+    return;
+  }
+
+  const id = levels[2], pump = pumps[id];
+  if (!pump) return;
+  if (leaf === "telemetry" && typeof data === "object") {
+    pump.reading = data;
+    drawGauges(pump);
+    if (live) { send(id, "service", css("--reading")); send(id, "page", css("--reading")); }
+  } else if (leaf === "prediction" && typeof data === "object") {
+    pump.scores.push(data.score);
+    if (pump.scores.length > 60) pump.scores.shift();
+    drawScore(pump);
+    if (live) send("service", "page", css(data.anomaly ? "--alarm" : "--prediction"));
+    if (data.ts) {
+      delays.push(Date.now() - data.ts * 1000);
+      if (delays.length > 24) delays.shift();
+      const median = [...delays].sort((a, b) => a - b)[delays.length >> 1];
+      $("delay").innerHTML = `Sensor to model to this page: <b>${Math.max(1, Math.round(median))} ms</b>`;
+    }
+  } else if (leaf === "alert") {
+    pump.alert = data;
+    drawState(id);
+  } else if (leaf === "status") {
+    pump.online = data === "online";
+    if (!pump.online) pump.scores.length = 0;
+    if (live) send(pump.online ? id : "broker", "page", css(pump.online ? "--ink-2" : "--alarm"));
+    drawState(id);
+  } else if (leaf === "cmd") {
+    if (live) send("page", id, css("--command"));
+    pump.el.querySelectorAll("[aria-pressed]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.cmd === data)));
+  }
+});
+
+$("restart").addEventListener("click", () => client.publish("ml/pump-anomaly/cmd", "restart", { qos: 1 }));
+new ResizeObserver(drawPipes).observe(document.querySelector("main"));
+document.fonts.ready.then(drawPipes);
+PUMPS.forEach(drawState);
+</script>
+</body>
+</html>

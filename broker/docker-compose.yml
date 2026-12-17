@@ -1,0 +1,10 @@
+# Optional: run the demo on Mosquitto instead of the built-in Python broker.
+#   docker compose -f broker/docker-compose.yml up -d
+services:
+  mosquitto:
+    image: eclipse-mosquitto:2
+    ports:
+      - "127.0.0.1:1883:1883"
+      - "127.0.0.1:9001:9001"
+    volumes:
+      - ./mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
